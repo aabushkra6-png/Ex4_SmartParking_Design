@@ -1,0 +1,72 @@
+@startuml
+actor Student
+boundary "StudentDashboardUI" as UI
+control "ReservationControl" as RC
+entity "spot : ParkingSpot" as Spot
+entity "res : Reservation" as Res
+boundary "LprGateBoundary" as LPR
+entity "owner : User" as Owner
+
+Student -> UI : onReserveSpotClicked("EV-04")
+activate UI
+UI -> RC : reserveSpot(userId, "12-345-67", "EV-04")
+activate RC
+RC -> Spot : isAvailable()
+Spot --> RC : available
+
+alt spot available
+    RC -> Spot : tryReserve(expectedVersion)
+        note right of Spot
+            Atomically change AVAILABLE to RESERVED only when
+            version equals expectedVersion. Increment version in
+            the same update. If no row changes, return false.
+        end note
+    Spot --> RC : acquired
+    alt reservation acquired
+        create Res
+        RC -> Res : <<create>>
+        RC --> UI : res
+    else concurrent reservation
+        RC --> UI : concurrent reservation
+    end
+else spot unavailable
+    RC --> UI : spot unavailable
+end
+deactivate RC
+
+alt reservation created
+    UI -> UI : displayCountdown(900)
+else concurrent reservation
+    UI -> UI : showErrorAlert("Spot just reserved by another user")
+else spot unavailable
+    UI -> UI : showErrorAlert("Spot unavailable")
+end
+deactivate UI
+
+opt reservation created
+    alt vehicle detected within 15 minutes
+        LPR -> RC : processLprGateEntry("12-345-67")
+        activate RC
+        RC -> Res : isWithin15MinWindow()
+        Res --> RC : true
+        RC -> Res : setStatus(FULFILLED)
+        RC -> LPR : openBarrierGate()
+        deactivate RC
+    else no vehicle detected within 15 minutes
+        RC -> RC : revokeExpiredReservations()
+        activate RC
+        RC -> Res : setStatus(NO_SHOW_REVOKED)
+        RC -> Owner : incrementNoShowWarnings()
+        RC -> Res : <<destroy>>
+        destroy Res
+        deactivate RC
+
+        opt vehicle arrives after expiration
+            LPR -> RC : processLprGateEntry("12-345-67")
+            activate RC
+            RC -> LPR : denyEntry("Reservation expired")
+            deactivate RC
+        end
+    end
+end
+@enduml
